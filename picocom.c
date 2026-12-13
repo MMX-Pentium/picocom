@@ -1943,7 +1943,7 @@ show_usage(char *name)
     printf("  --dtr none | raise | lower\n");
     printf("  --excl\n");
 #ifdef USE_ENCODING
-    printf("  --encoding <name> (raw, UTF-8, CP932, EUC-JP, ...)\n");
+    printf("  --encoding <name> | -C <name> (raw, UTF-8, CP932, EUC-JP, ...)\n");
 #endif
     printf("  --<q>uiet\n");
     printf("  --<h>elp\n");
@@ -2017,7 +2017,7 @@ parse_args(int argc, char *argv[])
         {"help", no_argument, 0, 'h'},
         {"excl", no_argument, 0, 5},
 #ifdef USE_ENCODING
-        {"encoding", required_argument, 0, 6},
+        {"encoding", required_argument, 0, 'C'},
 #endif
 
         // deprecated options
@@ -2077,8 +2077,13 @@ parse_args(int argc, char *argv[])
         /* no default error messages printed. */
         opterr = 0;
 
+#ifdef USE_ENCODING
+        c = getopt_long(argc, argv, "hirulcqXnv:s:r:e:f:b:y:d:p:g:t:x:C:",
+                        longOptions, &optionIndex);
+#else
         c = getopt_long(argc, argv, "hirulcqXnv:s:r:e:f:b:y:d:p:g:t:x:",
                         longOptions, &optionIndex);
+#endif
 
         if (c < 0)
             break;
@@ -2255,7 +2260,7 @@ parse_args(int argc, char *argv[])
             opts.excl = 1;
             break;
 #ifdef USE_ENCODING
-        case 6:
+        case 'C':
             if ( opts.encoding ) free(opts.encoding);
             opts.encoding = strdup(optarg);
             break;

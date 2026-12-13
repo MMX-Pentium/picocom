@@ -286,7 +286,7 @@ _picocom()
            --receive-cmd --send-cmd \
            --escape --no-escape \
            --logfile \
-           --encoding \
+           -C --encoding \
            --exit-after --exit \
            --nolock \
            --quiet --help )
@@ -338,7 +338,7 @@ _picocom()
             COMPREPLY=( $(compgen -W "even odd none" -- "$cur") )
             return 0
             ;;
-        --encoding)
+        -C | --encoding)
             COMPREPLY=( $(compgen -W "raw UTF-8 CP932 Shift_JIS EUC-JP ISO-8859-1 GBK Big5 EUC-KR" -- "$cur") )
             return 0
             ;;

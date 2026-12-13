@@ -90,6 +90,14 @@ def test_cli_validation() -> None:
     )
     assert r4.returncode != 0, "Expected non-zero exit for non-ASCII-compatible UTF-16LE"
 
+    r5 = subprocess.run(
+        [PICOCOM, "-C", "NO_SUCH_ENCODING_XYZ", "/dev/null"],
+        capture_output=True,
+        text=True,
+    )
+    assert r5.returncode != 0, "Expected non-zero exit for invalid -C encoding"
+    assert "Invalid or unsupported --encoding" in r5.stderr
+
 
 def test_pty_end_to_end() -> None:
     term_m, term_s = pty.openpty()

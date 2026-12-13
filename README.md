@@ -18,6 +18,40 @@ contributions (see [Contributing](#contributing), below).
 [nick]: https://github.com/npat-efault/picocom
 [wolfram sang]: https://gitlab.com/wsakernel/picocom
 
+## Character Encoding Conversion
+
+This fork adds built-in bidirectional character encoding conversion using
+POSIX `iconv(3)`, eliminating the need for external wrappers such as `luit`.
+The default mode is `raw` (no conversion, fully compatible with upstream
+`picocom`).
+
+### Usage
+
+Specify the remote device encoding with `-C` / `--encoding`:
+
+```bash
+picocom -b 9600 -C CP932 /dev/ttyUSB0
+picocom -b 115200 --encoding EUC-JP /dev/ttyUSB0
+```
+
+### Online Switching & Key Bindings
+
+- **`C-a C-e`**: Switch encoding on the fly (`CP932`, `Shift_JIS`, `EUC-JP`,
+  `UTF-8`, `raw`, etc.) without reopening or resetting the serial port.
+  Empty input or `C-c` cancels; invalid names keep the current setting.
+- **`C-a C-v`**: Shows the active encoding and local terminal encoding
+  (auto-detected from locale, falling back to `UTF-8`).
+- **`C-a C-w`** (Write hex), **X/Y/ZMODEM**, and **`--logfile`** bypass
+  encoding conversion so binary transfers and raw logs remain intact.
+
+### Build Option
+
+Enabled by default (`FEATURE_ENCODING=1`). To build without encoding support:
+
+```bash
+make FEATURE_ENCODING=0
+```
+
 ## Overview
 
 As its name suggests, *picocom* is a minimal dumb-terminal emulation

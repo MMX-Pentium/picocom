@@ -410,14 +410,14 @@ Picocom accepts the following command-line options.
 
 :   Open the port exclusively using `TIOCEXCL` ioctl.
 
-`--encoding`
+`--encoding` | `-C`
 
 :   Specify the remote character encoding (e.g. `CP932`, `Shift_JIS`,
     `EUC-JP`, `UTF-8`, or `raw` for no conversion) when compiled with
     `FEATURE_ENCODING=1`. Conversion between the remote encoding and the
     local terminal encoding (detected from locale, falling back to UTF-8)
     is performed internally via `iconv(3)`. Cannot be combined with
-    `--imap 8bithex` or `--imap nrmhex`. (Default: `raw`).
+    `--imap`/`--omap` `8bithex` or `nrmhex`. (Default: `raw`).
 
 `--exit-after` | `-x`
 
