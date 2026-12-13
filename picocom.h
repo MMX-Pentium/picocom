@@ -71,6 +71,9 @@ typedef struct {
     int excl;
     int quiet;
     struct timespec txdelay;
+#ifdef USE_ENCODING
+    char *encoding;
+#endif
 } picocom_options_t;
 
 extern picocom_options_t opts;

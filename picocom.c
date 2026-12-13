@@ -54,6 +54,10 @@
 #include "configfile.h"
 #endif
 
+#ifdef USE_ENCODING
+#include "encoding.h"
+#endif
+
 /**********************************************************************/
 
 /* parity modes names */
@@ -131,6 +135,9 @@ struct { const char *name; int value; } valid_map_values[] = {
 #define KEY_RECEIVE CKEY('r') /* receive file */
 #define KEY_HEX     CKEY('w') /* write hex */
 #define KEY_BREAK   CKEY('\\') /* break */
+#ifdef USE_ENCODING
+#define KEY_ENCODING CKEY('e') /* change character encoding */
+#endif
 
 /**********************************************************************/
 
@@ -206,6 +213,21 @@ int sig_exit = 0;
 
 int tty_fd = -1;
 int log_fd = -1;
+
+#ifdef USE_ENCODING
+static encoding_ctx_t rx_enc;
+static encoding_ctx_t tx_enc;
+static const char *local_encoding = "UTF-8";
+
+static void
+enc_get_now(struct timespec *ts)
+{
+    if ( clock_gettime(CLOCK_MONOTONIC, ts) < 0 ) {
+        ts->tv_sec = 0;
+        ts->tv_nsec = 0;
+    }
+}
+#endif
 
 /* RTS and DTR are usually raised upon opening the serial port (at least
    as tested on Linux, OpenBSD and macOS, but FreeBSD behave different) */
@@ -456,6 +478,22 @@ read_hex (unsigned char *buff, int sz)
     return n;
 }
 
+#ifdef USE_ENCODING
+char *
+read_encoding (void)
+{
+    char encstr[64];
+    int r;
+
+    fd_printf(STO, "\r\n*** encoding: ");
+    r = fd_readline(STI, STO, encstr, sizeof(encstr));
+    fd_printf(STO, "\r\n");
+    if ( r < 0 )
+        return NULL;
+    return strdup(encstr);
+}
+#endif
+
 #else /* LINENOISE defined */
 
 void
@@ -601,6 +639,21 @@ read_hex (unsigned char *buff, int sz)
     return n;
 }
 
+#ifdef USE_ENCODING
+char *
+read_encoding (void)
+{
+    char *encstr;
+
+    fd_printf(STO, "\r\n");
+    encstr = linenoise("*** encoding: ");
+    fd_printf(STO, "\r");
+    if ( encstr != NULL && encstr[0] != '\0' )
+        add_history(encstr);
+    return encstr;
+}
+#endif
+
 #endif /* of ifndef LINENOISE */
 
 /**********************************************************************/
@@ -648,6 +701,14 @@ cleanup (int drain, int noreset, int hup)
         free(opts.initstring);
         opts.initstring = NULL;
     }
+#ifdef USE_ENCODING
+    encoding_destroy(&rx_enc);
+    encoding_destroy(&tx_enc);
+    if ( opts.encoding ) {
+        free(opts.encoding);
+        opts.encoding = NULL;
+    }
+#endif
     if ( tty_q.buff ) {
         free(tty_q.buff);
         tty_q.buff = NULL;
@@ -948,6 +1009,17 @@ show_status (int quiet)
         statpf(STO, "*** rts: %s\r\n", rts_up ? "up" : "down");
     }
 
+#ifdef USE_ENCODING
+    statpf(STO, "*** encoding: %s (local: %s)\r\n",
+           rx_enc.enabled ? rx_enc.from : "raw",
+           local_encoding);
+    if ( rx_enc.error_count || tx_enc.error_count ) {
+        statpf(STO, "*** encoding errors: rx=%llu tx=%llu\r\n",
+               (unsigned long long)rx_enc.error_count,
+               (unsigned long long)tx_enc.error_count);
+    }
+#endif
+
     return mismatch;
 }
 
@@ -993,6 +1065,10 @@ show_keys()
               KEYC(KEY_LECHO));
     fd_printf(STO, "*** [C-%c] : Write hex\r\n",
               KEYC(KEY_HEX));
+#ifdef USE_ENCODING
+    fd_printf(STO, "*** [C-%c] : Change character encoding\r\n",
+              KEYC(KEY_ENCODING));
+#endif
     fd_printf(STO, "*** [C-%c] : Send file\r\n",
               KEYC(KEY_SEND));
     fd_printf(STO, "*** [C-%c] : Receive file\r\n",
@@ -1126,33 +1202,152 @@ run_cmd(int fd, const char *cmd, const char *args_extra)
 
 /**********************************************************************/
 
-int tty_q_push(const char *s, int len) {
-    int i, sz, n;
+static int
+tty_q_push_bytes(const char *s, int len)
+{
+    int sz;
     unsigned char *b;
 
-    for (i = 0; i < len; i++) {
-        while (tty_q.len + M_MAXMAP > tty_q.sz) {
-            sz = tty_q.sz * 2;
-            if ( TTY_Q_SZ && sz > TTY_Q_SZ )
-                return i;
-            b = realloc(tty_q.buff, sz);
-            if ( ! b )
-                return i;
-            tty_q.buff = b;
-            tty_q.sz = sz;
-#if 0
-            fd_printf(STO, "New tty_q size: %d\r\n", sz);
-#endif
+    if ( len <= 0 )
+        return 0;
+
+    while ( tty_q.len + len > tty_q.sz ) {
+        sz = (tty_q.sz > 0) ? (tty_q.sz * 2) : TTY_Q_SZ_MIN;
+        if ( TTY_Q_SZ && sz > TTY_Q_SZ ) {
+            if ( tty_q.sz < TTY_Q_SZ )
+                sz = TTY_Q_SZ;
+            else
+                return 0;
         }
-        n = do_map((char *)tty_q.buff + tty_q.len,
-                   opts.omap, s[i]);
-        tty_q.len += n;
+        b = realloc(tty_q.buff, sz);
+        if ( ! b )
+            return 0;
+        tty_q.buff = b;
+        tty_q.sz = sz;
+    }
+
+    if ( tty_q.len + len > tty_q.sz )
+        return 0;
+
+    memcpy(tty_q.buff + tty_q.len, s, len);
+    tty_q.len += len;
+    return len;
+}
+
+int
+tty_q_push_raw(const char *s, int len)
+{
+    int i, n;
+    char mapped[M_MAXMAP];
+
+    for ( i = 0; i < len; i++ ) {
+        n = do_map(mapped, opts.omap, s[i]);
+        if ( n > 0 && tty_q_push_bytes(mapped, n) != n )
+            return i;
         /* write to STO if local-echo is enabled */
         if ( opts.lecho )
             map_and_write(STO, opts.emap, s[i]);
     }
 
     return i;
+}
+
+#ifdef USE_ENCODING
+static void
+rx_emit_mapped(const uint8_t *buf, size_t len)
+{
+    char buff_map[TTY_RD_SZ * M_MAXMAP];
+    size_t off = 0;
+
+    while ( off < len ) {
+        size_t chunk = len - off;
+        size_t i;
+        char *bmp = buff_map;
+        int out_n;
+
+        if ( chunk > TTY_RD_SZ )
+            chunk = TTY_RD_SZ;
+        for ( i = 0; i < chunk; i++ )
+            bmp += do_map(bmp, opts.imap, (char)buf[off + i]);
+        out_n = (int)(bmp - buff_map);
+        if ( out_n > 0 && writen_ni(STO, buff_map, out_n) < out_n )
+            fatal("write to stdout failed: %s", strerror(errno));
+        off += chunk;
+    }
+}
+
+static int
+encoding_switch(const char *enc_name)
+{
+    encoding_ctx_t rx_new, tx_new;
+    uint8_t flush_buf[ENC_PENDING_MAX * 4];
+    size_t writ = 0;
+    const char *canonical = encoding_is_raw(enc_name) ? "raw" : enc_name;
+
+    if ( encoding_init(&rx_new, canonical, local_encoding) < 0 )
+        return -1;
+    if ( encoding_init(&tx_new, local_encoding, canonical) < 0 ) {
+        encoding_destroy(&rx_new);
+        return -1;
+    }
+
+    /* Flush any incomplete trailing bytes in the old contexts */
+    if ( encoding_flush_all(&rx_enc, flush_buf, sizeof(flush_buf), &writ) == 0 && writ > 0 )
+        rx_emit_mapped(flush_buf, writ);
+    if ( encoding_flush_all(&tx_enc, flush_buf, sizeof(flush_buf), &writ) == 0 && writ > 0 )
+        tty_q_push_bytes((char *)flush_buf, (int)writ);
+
+    encoding_destroy(&rx_enc);
+    encoding_destroy(&tx_enc);
+    rx_enc = rx_new;
+    tx_enc = tx_new;
+
+    if ( opts.encoding )
+        free(opts.encoding);
+    opts.encoding = strdup(canonical);
+    return 0;
+}
+#endif
+
+int tty_q_push(const char *s, int len) {
+#ifdef USE_ENCODING
+    int i, n;
+    char mapped[M_MAXMAP];
+    uint8_t enc_buf[64];
+    struct timespec now;
+
+    if ( ! tx_enc.enabled )
+        return tty_q_push_raw(s, len);
+
+    enc_get_now(&now);
+    for ( i = 0; i < len; i++ ) {
+        size_t off = 0;
+        /* Avoid mutating tx_enc state if tty_q cannot hold a converted char */
+        if ( TTY_Q_SZ && tty_q.len + 16 > TTY_Q_SZ )
+            return i;
+        n = do_map(mapped, opts.omap, s[i]);
+        while ( off < (size_t)n ) {
+            size_t cons = 0, writ = 0;
+            if ( encoding_convert(&tx_enc,
+                                  (const uint8_t *)mapped + off,
+                                  (size_t)n - off,
+                                  enc_buf, sizeof(enc_buf),
+                                  &cons, &writ, &now) < 0 )
+                break;
+            if ( writ > 0 && tty_q_push_bytes((char *)enc_buf, (int)writ) != (int)writ )
+                return i;
+            if ( cons == 0 && writ == 0 )
+                break;
+            off += cons;
+        }
+        /* write to STO if local-echo is enabled */
+        if ( opts.lecho )
+            map_and_write(STO, opts.emap, s[i]);
+    }
+    return i;
+#else
+    return tty_q_push_raw(s, len);
+#endif
 }
 
 /* Process command key. Returns non-zero if command results in picocom
@@ -1316,10 +1511,38 @@ do_command (unsigned char c)
             fd_printf(STO, "*** cannot read hex ***\r\n");
             break;
         }
-        if ( tty_q_push((char *)hexbuf, n) != n )
+        if ( tty_q_push_raw((char *)hexbuf, n) != n )
             fd_printf(STO, "*** output buffer full ***\r\n");
         fd_printf(STO, "*** wrote %d bytes ***\r\n", n);
         break;
+#ifdef USE_ENCODING
+    case KEY_ENCODING: {
+        char *encstr = read_encoding();
+        char *p, *end;
+        if ( encstr == NULL ) {
+            fd_printf(STO, "*** encoding unchanged ***\r\n");
+            break;
+        }
+        p = encstr;
+        while ( *p && isspace((unsigned char)*p) ) p++;
+        end = p + strlen(p);
+        while ( end > p && isspace((unsigned char)end[-1]) ) *--end = '\0';
+        if ( *p == '\0' ) {
+            fd_printf(STO, "*** encoding unchanged ***\r\n");
+        } else if ( ! encoding_is_raw(p) &&
+                    ((opts.imap | opts.omap) & (M_8BITHEX | M_NRMHEX)) ) {
+            fd_printf(STO, "*** cannot enable encoding with --imap/--omap 8bithex/nrmhex ***\r\n");
+        } else if ( encoding_switch(p) < 0 ) {
+            fd_printf(STO, "*** Invalid encoding: %s ***\r\n", p);
+        } else {
+            fd_printf(STO, "*** encoding: %s (local: %s) ***\r\n",
+                      rx_enc.enabled ? rx_enc.from : "raw",
+                      local_encoding);
+        }
+        free(encstr);
+        break;
+    }
+#endif
     case KEY_BREAK:
         term_break(tty_fd);
         fd_printf(STO, "\r\n*** break sent ***\r\n");
@@ -1367,8 +1590,17 @@ loop(void)
     else
         stdin_closed = 1;
 
+#ifdef USE_ENCODING
+    struct timespec idle_since = {0, 0};
+    int idle_tracking = 0;
+#endif
+
     while ( ! sig_exit ) {
         struct timeval tv, *ptv;
+#ifdef USE_ENCODING
+        struct timespec now;
+        int enc_to = -1, idle_to = -1;
+#endif
 
         ptv = NULL;
         FD_ZERO(&rdset);
@@ -1377,9 +1609,26 @@ loop(void)
         if ( ! opts.exit ) FD_SET(tty_fd, &rdset);
         if ( tty_q.len ) {
             FD_SET(tty_fd, &wrset);
+#ifdef USE_ENCODING
+            idle_tracking = 0;
+#endif
         } else {
             if ( opts.exit_after >= 0 ) {
+#ifdef USE_ENCODING
+                enc_get_now(&now);
+                if ( ! idle_tracking ) {
+                    idle_since = now;
+                    idle_tracking = 1;
+                }
+                {
+                    long el = (long)((now.tv_sec - idle_since.tv_sec) * 1000L +
+                                     (now.tv_nsec - idle_since.tv_nsec) / 1000000L);
+                    idle_to = (opts.exit_after > el) ? (int)(opts.exit_after - el) : 0;
+                }
+                msec2tv(&tv, idle_to);
+#else
                 msec2tv(&tv, opts.exit_after);
+#endif
                 ptv = &tv;
             } else if ( stdin_closed ) {
                 /* stdin closed, output queue empty, and no
@@ -1388,6 +1637,30 @@ loop(void)
             }
         }
 
+#ifdef USE_ENCODING
+        if ( rx_enc.pending_len > 0 || tx_enc.pending_len > 0 ) {
+            int rx_to, tx_to;
+            enc_get_now(&now);
+            rx_to = encoding_pending_timeout_ms(&rx_enc, &now);
+            tx_to = (TTY_Q_SZ && tty_q.len + 16 > TTY_Q_SZ)
+                        ? -1
+                        : encoding_pending_timeout_ms(&tx_enc, &now);
+            if ( rx_to >= 0 && tx_to >= 0 )
+                enc_to = (rx_to < tx_to) ? rx_to : tx_to;
+            else if ( rx_to >= 0 )
+                enc_to = rx_to;
+            else
+                enc_to = tx_to;
+
+            if ( enc_to >= 0 ) {
+                if ( ptv == NULL || enc_to < idle_to ) {
+                    msec2tv(&tv, enc_to);
+                    ptv = &tv;
+                }
+            }
+        }
+#endif
+
         r = select(tty_fd + 1, &rdset, &wrset, NULL, ptv);
         if ( r < 0 )  {
             if ( errno == EINTR )
@@ -1395,10 +1668,45 @@ loop(void)
             else
                 fatal("select failed: %d : %s", errno, strerror(errno));
         }
+
+#ifdef USE_ENCODING
+        if ( rx_enc.pending_len > 0 || tx_enc.pending_len > 0 ) {
+            uint8_t flush_buf[ENC_PENDING_MAX * 4];
+            size_t writ = 0;
+            enc_get_now(&now);
+            if ( encoding_pending_expired(&rx_enc, &now) ) {
+                if ( encoding_flush_timeout(&rx_enc, &now,
+                                            flush_buf, sizeof(flush_buf),
+                                            &writ) == 0 && writ > 0 )
+                    rx_emit_mapped(flush_buf, writ);
+            }
+            if ( encoding_pending_expired(&tx_enc, &now) ) {
+                if ( encoding_flush_timeout(&tx_enc, &now,
+                                            flush_buf, sizeof(flush_buf),
+                                            &writ) == 0 && writ > 0 )
+                    tty_q_push_bytes((char *)flush_buf, (int)writ);
+            }
+        }
+
+        if ( r == 0 ) {
+            if ( idle_tracking && opts.exit_after >= 0 && tty_q.len == 0 ) {
+                long el;
+                enc_get_now(&now);
+                el = (long)((now.tv_sec - idle_since.tv_sec) * 1000L +
+                            (now.tv_nsec - idle_since.tv_nsec) / 1000000L);
+                if ( el >= opts.exit_after )
+                    return LE_IDLE;
+            }
+            continue;
+        }
+        if ( r > 0 )
+            idle_tracking = 0;
+#else
         if ( r == 0 ) {
             /* Idle timeout expired */
             return LE_IDLE;
         }
+#endif
 
         if ( FD_ISSET(STI, &rdset) ) {
             /* read from terminal */
@@ -1455,7 +1763,9 @@ loop(void)
         if ( FD_ISSET(tty_fd, &rdset) ) {
 
             char buff_rd[TTY_RD_SZ];
+#ifndef USE_ENCODING
             char buff_map[TTY_RD_SZ * M_MAXMAP];
+#endif
 
             /* read from port */
 
@@ -1468,17 +1778,41 @@ loop(void)
                 if ( errno != EAGAIN && errno != EWOULDBLOCK )
                     fatal("read from port failed: %s", strerror(errno));
             } else {
-                int i;
-                char *bmp = &buff_map[0];
                 if ( opts.log_filename )
                     if ( writen_ni(log_fd, buff_rd, n) < n )
                         fatal("write to logfile failed: %s", strerror(errno));
+#ifdef USE_ENCODING
+                if ( rx_enc.enabled ) {
+                    uint8_t dec_buf[TTY_RD_SZ * 4];
+                    size_t off = 0;
+                    enc_get_now(&now);
+                    while ( off < (size_t)n ) {
+                        size_t cons = 0, writ = 0;
+                        if ( encoding_convert(&rx_enc,
+                                              (const uint8_t *)buff_rd + off,
+                                              (size_t)n - off,
+                                              dec_buf, sizeof(dec_buf),
+                                              &cons, &writ, &now) < 0 )
+                            break;
+                        if ( writ > 0 )
+                            rx_emit_mapped(dec_buf, writ);
+                        if ( cons == 0 && writ == 0 )
+                            break;
+                        off += cons;
+                    }
+                } else {
+                    rx_emit_mapped((const uint8_t *)buff_rd, (size_t)n);
+                }
+#else
+                int i;
+                char *bmp = &buff_map[0];
                 for (i = 0; i < n; i++) {
                     bmp += do_map(bmp, opts.imap, buff_rd[i]);
                 }
                 n = bmp - buff_map;
                 if ( writen_ni(STO, buff_map, n) < n )
                     fatal("write to stdout failed: %s", strerror(errno));
+#endif
             }
         }
 
@@ -1578,6 +1912,9 @@ show_usage(char *name)
     if ( ! use_custom_baud() )
         printf("  NO_CUSTOM_BAUD is set\n");
 #endif
+#ifdef USE_ENCODING
+    printf("  USE_ENCODING is enabled\n");
+#endif
 
     printf("\nUsage is: %s [options] <tty port device>\n", s);
     printf("Options are:\n");
@@ -1605,6 +1942,9 @@ show_usage(char *name)
     printf("  --rts none | raise | lower\n");
     printf("  --dtr none | raise | lower\n");
     printf("  --excl\n");
+#ifdef USE_ENCODING
+    printf("  --encoding <name> (raw, UTF-8, CP932, EUC-JP, ...)\n");
+#endif
     printf("  --<q>uiet\n");
     printf("  --<h>elp\n");
     printf("<map> is a comma-separated list of one or more of:\n");
@@ -1676,6 +2016,9 @@ parse_args(int argc, char *argv[])
         {"quiet", no_argument, 0, 'q'},
         {"help", no_argument, 0, 'h'},
         {"excl", no_argument, 0, 5},
+#ifdef USE_ENCODING
+        {"encoding", required_argument, 0, 6},
+#endif
 
         // deprecated options
         {"lower-rts", no_argument, 0, 1},
@@ -1700,6 +2043,13 @@ parse_args(int argc, char *argv[])
     opts.parity = cfg_getint(cfg, "parity");
     opts.excl = cfg_getbool(cfg, "excl");
     opts.quiet = cfg_getbool(cfg, "quiet");
+#ifdef USE_ENCODING
+    {
+        const char *enc = cfg_getstr(cfg, "encoding");
+        if ( enc )
+            opts.encoding = strdup(enc);
+    }
+#endif
     opts.receive_cmd = cfg_getstr(cfg, "receive-cmd");
     opts.raise_lower_rts = cfg_getint(cfg, "rts");
     opts.send_cmd = cfg_getstr(cfg, "send-cmd");
@@ -1904,6 +2254,12 @@ parse_args(int argc, char *argv[])
         case 5:
             opts.excl = 1;
             break;
+#ifdef USE_ENCODING
+        case 6:
+            if ( opts.encoding ) free(opts.encoding);
+            opts.encoding = strdup(optarg);
+            break;
+#endif
         case 'T':
             opts.txdelay.tv_nsec = strtol(optarg, &ep, 10);
 
@@ -1953,6 +2309,28 @@ parse_args(int argc, char *argv[])
         fprintf(stderr, "Invalid --tx-delay (must be between 0 and 999999999): %ld\n", opts.txdelay.tv_nsec);
         return -1;
     }
+
+#ifdef USE_ENCODING
+    local_encoding = encoding_detect_local();
+    if ( ! encoding_is_raw(opts.encoding) ) {
+        encoding_ctx_t tmp_rx, tmp_tx;
+        if ( (opts.imap | opts.omap) & (M_8BITHEX | M_NRMHEX) ) {
+            fprintf(stderr, "Cannot use --encoding with --imap/--omap 8bithex/nrmhex\n");
+            return -1;
+        }
+        if ( encoding_init(&tmp_rx, opts.encoding, local_encoding) < 0 ) {
+            fprintf(stderr, "Invalid or unsupported --encoding: %s\n", opts.encoding);
+            return -1;
+        }
+        if ( encoding_init(&tmp_tx, local_encoding, opts.encoding) < 0 ) {
+            encoding_destroy(&tmp_rx);
+            fprintf(stderr, "Invalid or unsupported --encoding: %s\n", opts.encoding);
+            return -1;
+        }
+        encoding_destroy(&tmp_rx);
+        encoding_destroy(&tmp_tx);
+    }
+#endif
 
 #ifdef CONFIGFILE
     opts.port = cfg_getstr(cfg, "port");
@@ -2015,6 +2393,11 @@ void show_config() {
         printf("exit_after is  : %d ms\n", opts.exit_after);
     }
     printf("exit is        : %s\n", opts.exit ? "yes" : "no");
+#ifdef USE_ENCODING
+    printf("encoding is    : %s (local: %s)\n",
+           encoding_is_raw(opts.encoding) ? "raw" : opts.encoding,
+           local_encoding);
+#endif
     printf("\n");
     fflush(stdout);
 #endif /* of NO_HELP */
@@ -2089,6 +2472,16 @@ main (int argc, char *argv[])
     if (parse_args(argc, argv) != 0) {
         exit(EXIT_FAILURE);
     }
+
+#ifdef USE_ENCODING
+    {
+        const char *enc = encoding_is_raw(opts.encoding) ? "raw" : opts.encoding;
+        if ( encoding_init(&rx_enc, enc, local_encoding) < 0 ||
+             encoding_init(&tx_enc, local_encoding, enc) < 0 ) {
+            fatal("failed to initialize encoding: %s", enc);
+        }
+    }
+#endif
 
     if (!opts.quiet) {
         show_config();

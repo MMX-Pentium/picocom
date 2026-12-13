@@ -191,6 +191,9 @@ void init_config() {
         CFG_STR("port", NULL, CFGF_NONE),
         CFG_BOOL("excl", opts.excl, CFGF_NONE),
         CFG_BOOL("quiet", opts.quiet, CFGF_NONE),
+#ifdef USE_ENCODING
+        CFG_STR("encoding", NULL, CFGF_NONE),
+#endif
         CFG_STR("receive-cmd", opts.receive_cmd, CFGF_NONE),
         CFG_INT_CB("rts", opts.raise_lower_rts, CFGF_NONE, &cb_validate_rts),
         CFG_STR("send-cmd", opts.send_cmd, CFGF_NONE),

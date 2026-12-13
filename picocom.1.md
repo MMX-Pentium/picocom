@@ -163,6 +163,14 @@ of **Control-\<key\>**, so the default escape character is then
         *** hex: 41 4243:44
         *** wrote 4 bytes ***
 
+**C-e**
+
+:   Change character encoding. Picocom prompts the user for an encoding
+    name (such as `CP932`, `EUC-JP`, `UTF-8`, or `raw` for no conversion)
+    and switches RX/TX conversion online without reopening or resetting
+    the serial port. Empty input or `C-c` keeps the current encoding.
+    Available when compiled with `FEATURE_ENCODING=1`.
+
 **C-s**
 
 :   Send (upload) a file. See [SENDING AND RECEIVING
@@ -401,6 +409,15 @@ Picocom accepts the following command-line options.
 `--excl`
 
 :   Open the port exclusively using `TIOCEXCL` ioctl.
+
+`--encoding`
+
+:   Specify the remote character encoding (e.g. `CP932`, `Shift_JIS`,
+    `EUC-JP`, `UTF-8`, or `raw` for no conversion) when compiled with
+    `FEATURE_ENCODING=1`. Conversion between the remote encoding and the
+    local terminal encoding (detected from locale, falling back to UTF-8)
+    is performed internally via `iconv(3)`. Cannot be combined with
+    `--imap 8bithex` or `--imap nrmhex`. (Default: `raw`).
 
 `--exit-after` | `-x`
 

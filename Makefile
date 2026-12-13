@@ -16,6 +16,12 @@ FEATURE_USE_FLOCK ?= 1
 # Set this to 0 to disable linenoise support
 FEATURE_LINENOISE ?= 1
 
+# Set this to 0 to disable built-in character encoding conversion (iconv)
+FEATURE_ENCODING ?= 1
+
+# Override if iconv requires an external library (e.g. -liconv on BSD/macOS)
+ICONV_LIBS ?=
+
 # Set this to 0 to disable help strings (saves ~ 4-6 Kb)
 FEATURE_HELP ?= 1
 
@@ -69,6 +75,12 @@ HISTFILE = .picocom_history
 CPPFLAGS += -DHISTFILE=\"$(HISTFILE)\" \
 	    -DLINENOISE
 SRCS += linenoise.c
+endif
+
+ifeq ($(FEATURE_ENCODING),1)
+CPPFLAGS += -DUSE_ENCODING
+SRCS += encoding.c
+LDLIBS += $(ICONV_LIBS)
 endif
 
 ## Comment this in to enable (force) custom baudrate support
@@ -134,7 +146,7 @@ picocom.1.pdf: picocom.1.html
 
 clean:
 	rm -f $(OBJS) $(COVS) $(TEST_OBJS) $(TEST_COVS)
-	rm -f fakeserial fakeserial.o
+	rm -f fakeserial fakeserial.o test_encoding
 	rm -f test_picocom.log test_picocom.tap
 	rm -rf coverage
 	rm -f *~
@@ -175,9 +187,15 @@ endif
 test_picocom: $(TEST_OBJS) $(OBJS)
 	$(LD) $(LDFLAGS) -o $@ $(TEST_OBJS) $(OBJS) $(LDLIBS)
 
-.PHONY: test
+.PHONY: test test-encoding
 test: distclean test_picocom
 	./test_picocom --verbose
+
+test_encoding: encoding.c test_encoding.c encoding.h
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ encoding.c test_encoding.c $(ICONV_LIBS)
+
+test-encoding: test_encoding
+	./test_encoding
 
 ifeq ($(FEATURE_COVERAGE),1)
 .PHONY: coverage
