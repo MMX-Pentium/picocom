@@ -34,6 +34,22 @@ picocom -b 9600 -C CP932 /dev/ttyUSB0
 picocom -b 115200 --encoding EUC-JP /dev/ttyUSB0
 ```
 
+### Supported Encodings
+
+Any ASCII-compatible, stateless encoding supported by your system's `iconv(3)`
+implementation can be used, including:
+
+- `raw` (default, no conversion)
+- `UTF-8`, `US-ASCII`
+- `CP932`, `Shift_JIS`, `EUC-JP`
+- `ISO-8859-1` .. `ISO-8859-15`, `Windows-1252`, `CP437`
+- `GBK`, `GB18030`, `Big5`, `EUC-KR`, `CP949`
+
+Exact encoding names depend on the host `iconv` implementation (run `iconv -l`
+to check available names on your system). Non-ASCII-compatible encodings
+(`UTF-16`, `UTF-32`, `EBCDIC`) are rejected, and stateful encodings such as
+`ISO-2022-JP` are not supported.
+
 ### Online Switching & Key Bindings
 
 - **`C-a C-e`**: Switch encoding on the fly (`CP932`, `Shift_JIS`, `EUC-JP`,
